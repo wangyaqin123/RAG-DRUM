@@ -1,0 +1,25 @@
+# ---- datasets & environments (GB-scale, never push) ----
+CAMELS/
+.venv/
+__pycache__/
+*.pyc
+
+# ---- model weights & retrieval libraries (large binary artifacts) ----
+epsmodel/
+rag_data/
+rag_data_b/
+
+# ---- experiment result caches (npy, GB-scale) ----
+rag_results_*/
+DRUM_results_full531/
+
+# ---- logs ----
+*.log
+*.err
+*.out
+
+# ---- reference paper extracted text ----
+_pdf_rad.txt
+
+# ---- misc scratch ----
+_i.txt
