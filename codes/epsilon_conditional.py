@@ -81,6 +81,35 @@ class EpsModel(nn.Module):
                 if 'bias_ih' in name:
                     param.data[self.hidden_size:2 * self.hidden_size].fill_(1.0)
 
+    def encode(self, xd, xs):
+        """编码器前向：静态属性 + 365 天强迫 LSTM，返回 (xd_emb [B,256], xs_emb [B,128])。
+
+        评估时对同一 batch 只编码一次，DDIM 多步采样复用编码结果，避免重复跑 365 天 LSTM。
+        """
+        batch_size, seq_len, _ = xd.size()
+        xs_emb = self.static_mlp(xs)
+        xs_emb_expanded = xs_emb.unsqueeze(1).expand(batch_size, seq_len, -1)
+        xd_combined = torch.cat((xd, xs_emb_expanded), dim=2)
+        xd_emb = self.forcing_embedding(xd_combined)
+        return xd_emb, xs_emb
+
+    def decode(self, xt, t_emb, xd_emb, xs_emb):
+        """解码器前向：噪声预测。xt [B,1]，t_emb [B,128]，xd_emb [B,256]，xs_emb [B,128]。"""
+        batch_size = xt.size(0)
+        combined_emb = torch.cat((t_emb, xd_emb, xs_emb), dim=1)
+        combined_input = torch.cat((xt, t_emb, xd_emb, xs_emb), dim=1)
+        decoder_input = combined_input.unsqueeze(1)
+
+        H = torch.zeros(self.num_layers, batch_size, self.hidden_size).to(xt.device)
+        C = torch.zeros(self.num_layers, batch_size, self.hidden_size).to(xt.device)
+
+        out, _ = self.decoder_lstm(decoder_input, (H, C))
+        lstm_output = out.squeeze(1)
+        mlp_output = self.mlp(combined_input, combined_emb)
+        combined_out = torch.cat((lstm_output, mlp_output), dim=1)
+        out = self.fc(combined_out)
+        return out
+
     def forward(self, xt, t, xd, xs):
         """
         Forward pass through the diffusion noise prediction model.
@@ -102,27 +131,9 @@ class EpsModel(nn.Module):
                          Shape: (batch_size, future_step).
                          Used to denoise xt in the reverse diffusion process.
         """
-        batch_size, seq_len, _ = xd.size()
-
         t_emb = self.time_embedding(t)
-        xs_emb = self.static_mlp(xs)
-        xs_emb_expanded = xs_emb.unsqueeze(1).expand(batch_size, seq_len, -1)
-        xd_combined = torch.cat((xd, xs_emb_expanded), dim=2)
-        xd_emb = self.forcing_embedding(xd_combined)
-        combined_emb = torch.cat((t_emb, xd_emb, xs_emb), dim=1)
-        combined_input = torch.cat((xt, t_emb, xd_emb, xs_emb), dim=1)
-        decoder_input = combined_input.unsqueeze(1)
-
-        H = torch.zeros(self.num_layers, batch_size, self.hidden_size).to(xt.device)
-        C = torch.zeros(self.num_layers, batch_size, self.hidden_size).to(xt.device)
-
-        out, _ = self.decoder_lstm(decoder_input, (H, C))
-        lstm_output = out.squeeze(1)
-        mlp_output = self.mlp(combined_input, combined_emb)
-        combined_out = torch.cat((lstm_output, mlp_output), dim=1)
-        out = self.fc(combined_out)
-
-        return out
+        xd_emb, xs_emb = self.encode(xd, xs)
+        return self.decode(xt, t_emb, xd_emb, xs_emb)
 
 
 class EpsModel_nowcast(nn.Module):

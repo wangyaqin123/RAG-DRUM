@@ -44,25 +44,29 @@ class TimeseriesDataset(Dataset):
     """
     Dataset class for loading and batching time series data.
     """
-    def __init__(self, x: List[np.ndarray], y: List[np.ndarray]):
+    def __init__(self, x: List[np.ndarray], y: List[np.ndarray], target_dates=None):
         """
         Initializes the dataset by converting input data and labels to PyTorch tensors.
 
         :param x: Input data (time series features), a list where each element is a time window's data.
         :param y: Label data, a list where each element is the label (last timestep's label).
+        :param target_dates: Optional target date for each sample, aligned with x/y.
         """
         self.x = torch.tensor(x, dtype=torch.float32)
         self.y = torch.tensor(y, dtype=torch.float32)
+        self.target_dates = target_dates
         self.len = x.shape[0]
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int):
         """
-        Returns the input data and label for a given index.
+        Returns the input data and label, plus target date when available.
 
         :param idx: The index of the data point to retrieve.
-        :return: The input data and label at the specified index.
+        :return: The input data, label and optional target date at the specified index.
         """
-        return self.x[idx], self.y[idx]
+        if self.target_dates is None:
+            return self.x[idx], self.y[idx]
+        return self.x[idx], self.y[idx], self.target_dates[idx]
 
     def __len__(self) -> int:
         """

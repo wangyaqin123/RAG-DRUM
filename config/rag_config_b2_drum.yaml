@@ -1,0 +1,80 @@
+# ============================================================================
+# 方案B 实验二（operational forecasting）—— 1~7 天预见期，先做"真实降雨"
+#
+# 与实验一（rag_config_b_drum.yaml）的关键差异：
+#   1. 输出 7 维序列（future_step=7），1~7 天预见期径流；
+#   2. 输入额外加入 7 天降水预报（forecast_step=7，真实降雨阶段 = Daymet 实测 prcp）；
+#   3. 检索参考从"洪峰前后 31 天窗口"改为"洪峰后 7 天径流序列"（直接对应预测目标）；
+#   4. 数据划分、采样算法、随机种子与实验一完全一致（跨模型可比）。
+#
+# 训练/测试/验证日期划分同实验一（DRUM 官方口径）。
+# ============================================================================
+
+data:
+  # 完整 531 流域 CAMELS 数据根目录
+  camels_path: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS"
+  basin_list: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS/basin_list.txt"
+  # 历史上下文窗口天数（365 天）
+  time_step: 365
+  # 预报/预见期天数（1~7 天）
+  forecast_step: 7
+  # 预训练 DRUM 条件模型权重（仅复制编码器：time_embedding/static_mlp/forcing_embedding）
+  pretrained_conditional: "final_models/eps_conditional_model.pt"
+  # 数据日期划分：训练/验证/测试与实验一一致
+  date_ranges:
+    train_start: "1980-10-01T00:00:00"
+    train_end: "1990-09-30T00:00:00"
+    valid_start: "1990-10-01T00:00:00"
+    valid_end: "1995-09-30T00:00:00"
+    test_start: "1995-10-01T00:00:00"
+    test_end: "2005-09-30T00:00:00"
+
+# ---- 极端事件库（沿用实验一，仅提取洪峰日，参考窗口改为峰后 7 天）----
+extreme_events:
+  pre_days: 15
+  post_days: 15
+  default_quantile: 0.95
+  sparse_quantile: 0.90
+  sparse_min_events: 5
+  decluster_days: 15
+  variables: ["runoff", "rainfall", "temperature"]
+
+# ---- 实验二模型（future_step=7 + forecast 分支）----
+model_b2:
+  input_size: 15
+  static_attr_len: 27
+  hidden_size: 256
+  emb_dim: 128
+  n_heads: 8
+  future_step: 7
+  forecast_step: 7
+  forecast_emb_dim: 128
+
+# ---- 本流域检索（参考=洪峰后 7 天径流序列）----
+retrieval:
+  top_k: 3
+  tau: 1.0
+
+# ---- 训练（对齐实验一；freeze_mode=encoder_only：仅编码器冻结，decoder/forecast/检索可训练）----
+train:
+  epochs: 400
+  batch_size: 512
+  lr: 1.0e-4
+  n_steps: 1200
+  lr_schedule: [[50, 5.0e-5], [100, 1.0e-5], [200, 5.0e-6], [300, 1.0e-6]]
+  # 极端样本加权：1.0 = 关闭加权，损失函数与 DRUM 完全一致
+  extreme_loss_weight: 1.0
+  freeze_mode: encoder_only
+
+# ---- 评估（与实验一采样口径一致：DDIM, 120 步, 100 样本）----
+evaluate:
+  sampling_steps: 120
+  num_samples: 100
+  guide_w: 0.0
+  tail_quantile: 0.95
+  coverage_levels: [0.90, 0.95]
+
+# ---- 消融实验开关 ----
+ablations:
+  k_grid: [1, 3, 5, 8]
+  random_retrieval: true

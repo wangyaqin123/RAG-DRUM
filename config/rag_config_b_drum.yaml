@@ -1,0 +1,79 @@
+# ============================================================================
+# 方案B v4 —— DRUM 同口径训练/评测配置
+# 训练超参完全对齐 DRUM 官方 train_conditional_nowcast.ipynb：
+#   time_step=365, batch_size=512, epochs=400, n_steps=1200, lr=1e-4,
+#   lr_schedule=[(50,5e-5),(100,1e-5),(200,5e-6),(300,1e-6)], AdamW(wd=0.01)
+# 测试窗口对齐 DRUM（DRUM_results_full531）：
+#   DDIM.ipynb 配置 test_start=1995-06-26, test_end=2005-09-30 配合
+#   batch_size=3200 + drop_last=True，实际评估 3200 个窗口 = 1996-06-24~2005-03-28。
+#   此处直接用 test_start=1995-06-26, test_end=2005-03-28（drop_last=False），
+#   逐日完全复现 DRUM 的 3200 天观测序列。
+# ============================================================================
+
+data:
+  # 完整 531 流域 CAMELS 数据根目录
+  camels_path: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS"
+  basin_list: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS/basin_list.txt"
+  # DRUM 逐日输入序列长度（训练样本的上下文窗口天数）
+  time_step: 365
+  # 预训练 DRUM 权重（冻结编码器、初始化 decoder）
+  pretrained_conditional: "final_models/eps_conditional_model.pt"
+  pretrained_unconditional: "final_models/eps_unconditional_model.pt"
+  # 数据日期划分：训练/验证与 DRUM 一致，测试窗口对齐 DRUM_results_full531
+  date_ranges:
+    train_start: "1980-10-01T00:00:00"
+    train_end: "1990-09-30T00:00:00"
+    valid_start: "1990-10-01T00:00:00"
+    valid_end: "1995-09-30T00:00:00"
+    test_start: "1995-06-26T00:00:00"
+    test_end: "2005-03-28T00:00:00"
+
+# ---- 阶段一：极端事件库 ----
+extreme_events:
+  pre_days: 15
+  post_days: 15            # 共 31 天
+  default_quantile: 0.95
+  sparse_quantile: 0.90
+  sparse_min_events: 5
+  decluster_days: 15
+  variables: ["runoff", "rainfall", "temperature"]
+
+# ---- 阶段二：方案B 模型（交叉注意力注入 decoder）----
+model_b:
+  input_size: 15
+  static_attr_len: 27
+  hidden_size: 256
+  emb_dim: 128
+  n_heads: 8
+
+# ---- 阶段三：本流域检索 ----
+retrieval:
+  top_k: 3
+  tau: 1.0
+
+# ---- 阶段三：训练（对齐 DRUM）----
+train:
+  epochs: 400
+  batch_size: 512
+  lr: 1.0e-4
+  n_steps: 1200
+  lr_schedule: [[50, 5.0e-5], [100, 1.0e-5], [200, 5.0e-6], [300, 1.0e-6]]
+  # 极端样本加权：1.0 = 关闭加权，损失函数与 DRUM 完全一致
+  # （DRUM: mean(1/σ²·(ε-ε_θ)²)；设为 2.0 则为方案B的尾部强化损失）
+  extreme_loss_weight: 1.0
+  freeze_encoder: true
+  freeze_decoder: true
+  freeze_mode: attn_only
+
+# ---- 阶段四：评估（与 DRUM 采样口径一致：DDIM, 120 步, 100 样本）----
+evaluate:
+  sampling_steps: 120
+  num_samples: 100
+  guide_w: 0.0
+  tail_quantile: 0.95
+  coverage_levels: [0.90, 0.95]
+
+# ---- 消融实验开关 ----
+ablations:
+  k_grid: [1, 3, 5, 8]
+  random_retrieval: true

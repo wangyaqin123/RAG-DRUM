@@ -1,0 +1,107 @@
+# ============================================================================
+# 方案A：基于检索增强的极端洪水预测模型 (RAG-DRUM) 配置文件
+# ============================================================================
+
+data:
+  # 完整 531 流域 CAMELS 数据根目录
+  camels_path: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS"
+  basin_list: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS/basin_list.txt"
+  # DRUM 逐日输入序列长度（训练样本的上下文窗口天数）
+  time_step: 365
+  # 预训练 DRUM 权重（冻结编码器、初始化 decoder）
+  pretrained_conditional: "final_models/eps_conditional_model.pt"
+  pretrained_unconditional: "final_models/eps_unconditional_model.pt"
+  # 数据日期划分（与 DRUM 基准一致）
+  date_ranges:
+    train_start: "1980-10-01T00:00:00"
+    train_end: "1990-09-30T00:00:00"
+    valid_start: "1990-10-01T00:00:00"
+    valid_end: "1995-09-30T00:00:00"
+    test_start: "1995-10-01T00:00:00"
+    test_end: "2000-09-30T00:00:00"
+
+# ---- 阶段一：数据准备 ----
+extreme_events:
+  # 片段以洪峰日为锚点：峰值前 pre_days 天 到 峰值后 post_days 天
+  pre_days: 15
+  post_days: 15            # 共 31 天
+  # POT 阈值：默认 Q95，稀疏流域放宽至 Q90
+  default_quantile: 0.95
+  sparse_quantile: 0.90
+  sparse_min_events: 5     # 单流域超过阈值天数少于该值视为稀疏
+  # 去聚类：相邻独立洪水事件的最小间隔天数（避免片段重叠）
+  decluster_days: 15
+  # 每事件的变量通道顺序：[runoff, rainfall, temperature]
+  variables: ["runoff", "rainfall", "temperature"]
+
+basin_similarity:
+  # FDC 斜率在 log 空间，取 33% 与 66% 分位之间的斜率
+  fdc_low_exceedance: 0.33
+  fdc_high_exceedance: 0.66
+  # BFI 用 Lyne-Hollick 递归数字滤波
+  bfi_filter_param: 0.925
+
+candidate_pool:
+  # 候选池最小极端事件片段数（可在验证集微调）
+  min_events: 60
+
+# ---- 阶段一/三：检索 ----
+retrieval:
+  # 温度系数 τ
+  tau: 1.0
+  # 初始 top-k
+  top_k: 5
+  # 检索键维度：Pool(xd_emb)=256 + Pool(xs_emb)=128 + 极端性标量 φ_ext=1
+  key_dim: 385
+  # 校验φ_ext用：降雨超过该流域历史降雨 Q90 的天数
+  phi_ext_rain_quantile: 0.90
+
+# ---- 阶段二：方案A 解码器 ----
+model_a:
+  # 原始 combined_input 维度 = 1 + 128(t_emb) + 256(xd_emb) + 128(xs_emb)
+  base_input_dim: 513
+  # c_ret 维度 = 256 + 128
+  c_ret_dim: 384
+  # 方案A 完整版输入维度：513 + 384
+  input_dim: 897
+  # 可选简化变体：c_ret 降维（0 表示不降维，使用 897；64 表示降维到 577）
+  reduced_dim: 0
+  hidden_size: 256
+  emb_dim: 128
+  static_attr_len: 27
+  input_size: 15           # 3 源 × 5 变量（daymet/nldas/maurer × 5）
+
+# ---- 阶段三：训练 ----
+train:
+  epochs: 200
+  batch_size: 256
+  lr: 1.0e-4
+  n_steps: 1200
+  lr_schedule: [[50, 5.0e-5], [100, 1.0e-5], [150, 5.0e-6]]
+  # 洪峰超过 Q95 的极端事件样本的损失权重（消融点，1.0 关闭）
+  extreme_loss_weight: 1.0
+  # 冻结部分：forcing_embedding + static_mlp
+  freeze_encoder: true
+
+# ---- 阶段四：评估 ----
+evaluate:
+  sampling_steps: 50
+  num_samples: 50
+  guide_w: 0.0
+  # 尾部指标阈值：测试集流量超过 Q95 的子集
+  tail_quantile: 0.95
+  # 覆盖率区间
+  coverage_levels: [0.90, 0.95]
+
+# ---- 消融实验开关 ----
+ablations:
+  # k 值敏感性
+  k_grid: [1, 3, 5, 8]
+  # 1) 检索特异性：随机 k 事件采样  vs 真实检索
+  random_retrieval: true
+  # 2) 候选池结构：hierarchical / global / self
+  candidate_pool_structures: ["hierarchical", "global", "self"]
+  # 4) 移除 φ_ext
+  no_phi_ext: true
+  # 5) 留出极端测试：各流域洪峰排名前 2 的事件移出检索库
+  leave_out_top: 2

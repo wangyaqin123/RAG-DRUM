@@ -1,0 +1,84 @@
+# ============================================================================
+# 方案B：交叉注意力引导的去噪器 (RAG-DRUM-B) 配置文件
+# 与方案A (rag_config.yaml) 并列，互不覆盖。
+# ============================================================================
+
+data:
+  # 完整 531 流域 CAMELS 数据根目录
+  camels_path: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS"
+  basin_list: "E:/Document/Students/wyq/DRUM/DRUM/CAMELS/basin_list.txt"
+  # DRUM 逐日输入序列长度（训练样本的上下文窗口天数）
+  time_step: 365
+  # 预训练 DRUM 权重（冻结编码器、初始化 decoder）
+  pretrained_conditional: "final_models/eps_conditional_model.pt"
+  pretrained_unconditional: "final_models/eps_unconditional_model.pt"
+  # 数据日期划分（与 DRUM 基准一致）
+  date_ranges:
+    train_start: "1980-10-01T00:00:00"
+    train_end: "1990-09-30T00:00:00"
+    valid_start: "1990-10-01T00:00:00"
+    valid_end: "1995-09-30T00:00:00"
+    test_start: "1995-10-01T00:00:00"
+    test_end: "2000-09-30T00:00:00"
+
+# ---- 阶段一：极端事件库（极简版：仅本流域，无相似性矩阵）----
+extreme_events:
+  # 片段以洪峰日为锚点：峰值前 pre_days 天 到 峰值后 post_days 天
+  pre_days: 15
+  post_days: 15            # 共 31 天
+  # POT 阈值：默认 Q95，稀疏流域放宽至 Q90
+  default_quantile: 0.95
+  sparse_quantile: 0.90
+  sparse_min_events: 5     # 单流域超过阈值天数少于该值视为稀疏
+  # 去聚类：相邻独立洪水事件的最小间隔天数（避免片段重叠）
+  decluster_days: 15
+  # 每事件的变量通道顺序：[runoff, rainfall, temperature]
+  variables: ["runoff", "rainfall", "temperature"]
+
+# ---- 阶段二：方案B 模型（交叉注意力注入 decoder）----
+model_b:
+  # decoder 输入维度保持 513（与基础 DRUM 一致，可完整加载预训练权重）
+  input_size: 15           # 3 源 × 5 变量（daymet/nldas/maurer × 5）
+  static_attr_len: 27
+  hidden_size: 256
+  emb_dim: 128
+  n_heads: 8
+
+# ---- 阶段三：本流域检索（保留完整时序 [31, 256]）----
+retrieval:
+  # 本流域极端事件有限，建议 3 或 5（k 过大引入不相关老事件）
+  top_k: 3
+  # 保留占位（方案B检索键直接用余弦相似度，未使用温度系数）
+  tau: 1.0
+
+# ---- 阶段三：训练 ----
+train:
+  epochs: 200
+  batch_size: 256
+  lr: 1.0e-4
+  n_steps: 1200
+  lr_schedule: [[50, 5.0e-5], [100, 1.0e-5], [150, 5.0e-6]]
+  # 洪峰超过 Q95 的极端事件样本损失权重（方案B建议 2.0，迫使交叉注意力在尾部发力）
+  extreme_loss_weight: 2.0
+  # 冻结部分：forcing_embedding + static_mlp + time_embedding
+  freeze_encoder: true
+  # 修复3：连 decoder_lstm 一起冻结，只训交叉注意力 + MLP + fc，
+  # 避免微调破坏预训练分布（no_retrieval 基线掉到 5.44 即为微调过度的证据）
+  freeze_decoder: true
+
+# ---- 阶段四：评估 ----
+evaluate:
+  sampling_steps: 50
+  num_samples: 50
+  guide_w: 0.0
+  # 尾部指标阈值：测试集流量超过 Q95 的子集
+  tail_quantile: 0.95
+  # 覆盖率区间
+  coverage_levels: [0.90, 0.95]
+
+# ---- 消融实验开关 ----
+ablations:
+  # k 值敏感性
+  k_grid: [1, 3, 5, 8]
+  # 检索特异性：随机 k 事件采样 vs 真实检索
+  random_retrieval: true
